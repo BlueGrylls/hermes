@@ -5277,6 +5277,17 @@ class AIAgent:
         # Pre-compression memory flush: let the model save memories before they're lost
         self.flush_memories(messages, min_turns=0)
 
+        try:
+            from hermes_cli.plugins import invoke_hook as _invoke_hook
+
+            _invoke_hook(
+                "pre_compact",
+                session_id=self.session_id,
+                project_dir=str(Path.cwd()),
+            )
+        except Exception:
+            pass
+
         compressed = self.context_compressor.compress(messages, current_tokens=approx_tokens)
 
         todo_snapshot = self._todo_store.format_for_injection()
@@ -5333,6 +5344,17 @@ class AIAgent:
             _post_progress = _compressed_est / self.context_compressor.threshold_tokens
             if _post_progress < 0.85:
                 self._context_pressure_warned = False
+
+        try:
+            from hermes_cli.plugins import invoke_hook as _invoke_hook
+
+            _invoke_hook(
+                "post_compact",
+                session_id=self.session_id,
+                project_dir=str(Path.cwd()),
+            )
+        except Exception:
+            pass
 
         return compressed, new_system_prompt
 

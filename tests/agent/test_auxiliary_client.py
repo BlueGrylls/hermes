@@ -788,8 +788,10 @@ class TestAuxiliaryPoolAwareness:
         ):
             provider, client, model = resolve_vision_provider_client()
 
+        assert provider == "anthropic"
         assert client is not None
         assert client.__class__.__name__ == "AnthropicAuxiliaryClient"
+        assert model == "claude-sonnet-4"
 
     def test_vision_auto_prefers_active_provider_over_openrouter(self, monkeypatch):
         """Active provider is tried before OpenRouter in vision auto."""

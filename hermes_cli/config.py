@@ -691,6 +691,23 @@ DEFAULT_CONFIG = {
         "backup_count": 3,     # Number of rotated backup files to keep
     },
 
+    # Safety — human-impact review based on the Burgess Principle.
+    # Enabled by default — the agent always flags changes that affect real
+    # people (accessibility, privacy, billing, automated decisions, etc.)
+    # for human review before finalizing.  Set to false to disable.
+    #
+    # burgess_enforcement controls structural enforcement:
+    #   "active" — (default) auto-injects a Burgess review turn when the
+    #              agent made file changes or ran deployment commands but
+    #              didn't include a human-impact review section in its response
+    #   "prompt" — system prompt guidance only (lightweight, no auto-injection)
+    #   false    — no enforcement (burgess_review still adds prompt guidance)
+    # See: https://github.com/ljbudgie/burgess-principle
+    "safety": {
+        "burgess_review": True,
+        "burgess_enforcement": "active",
+    },
+
     # Network settings — workarounds for connectivity issues.
     "network": {
         # Force IPv4 connections.  On servers with broken or unreachable IPv6,
@@ -700,7 +717,7 @@ DEFAULT_CONFIG = {
     },
 
     # Config schema version - bump this when adding new required fields
-    "_config_version": 17,
+    "_config_version": 19,
 }
 
 # =============================================================================
@@ -1704,6 +1721,7 @@ _KNOWN_ROOT_KEYS = {
     "fallback_providers", "credential_pool_strategies", "toolsets",
     "agent", "terminal", "display", "compression", "delegation",
     "auxiliary", "custom_providers", "context", "memory", "gateway",
+    "logging", "network", "safety",
 }
 
 # Valid fields inside a custom_providers list entry
@@ -2147,6 +2165,36 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> Dict[str, A
                         print(f"  ✓ Migrated compression.summary_* → auxiliary.compression: {', '.join(migrated_keys)}")
                     else:
                         print("  ✓ Removed unused compression.summary_* keys")
+
+    # ── Version 17 → 18: enable Burgess Principle by default ──────────
+    if current_ver < 18:
+        config = load_config()
+        safety = config.get("safety", {})
+        if not isinstance(safety, dict):
+            safety = {}
+        if "burgess_review" not in safety:
+            safety["burgess_review"] = True
+            config["safety"] = safety
+            save_config(config)
+            results["config_added"].append("safety.burgess_review=true")
+            if not quiet:
+                print("  ✓ Enabled Burgess Principle human-impact review (safety.burgess_review: true)")
+
+    # ── Version 18 → 19: add active Burgess enforcement ───────────────
+    if current_ver < 19:
+        config = load_config()
+        safety = config.get("safety", {})
+        if not isinstance(safety, dict):
+            safety = {}
+        if "burgess_enforcement" not in safety:
+            safety["burgess_enforcement"] = "active"
+            config["safety"] = safety
+            save_config(config)
+            results["config_added"].append("safety.burgess_enforcement=active")
+            if not quiet:
+                print("  ✓ Enabled active Burgess enforcement (safety.burgess_enforcement: active)")
+                print("    The agent will auto-inject a human-impact review when changes")
+                print("    affect files or deployments.  Set to \"prompt\" for guidance-only.")
 
     if current_ver < latest_ver and not quiet:
         print(f"Config version: {current_ver} → {latest_ver}")

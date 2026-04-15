@@ -335,11 +335,15 @@ class TestChannelDirectory(unittest.TestCase):
 
     def test_email_in_session_discovery(self):
         from gateway.config import Platform
-        # Verify email is a Platform enum member — the dynamic loop in
-        # build_channel_directory iterates all Platform members, so email
-        # is included automatically as long as it's in the enum.
+        from gateway.channel_directory import build_channel_directory
+
+        # Email should be present both in the Platform enum and in the
+        # generated channel directory surfaced to sessions.
         email_values = [p.value for p in Platform]
         self.assertIn("email", email_values)
+
+        directory = build_channel_directory({})
+        self.assertIn("email", directory["platforms"])
 
 
 class TestGatewaySetup(unittest.TestCase):

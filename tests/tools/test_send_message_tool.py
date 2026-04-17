@@ -1234,3 +1234,228 @@ class TestSendMatrixUrlEncoding:
         put_url = mock_session.put.call_args[0][0]
         assert "%21HLOQwxYGgFPMPJUSNR%3Amatrix.org" in put_url
         assert "!HLOQwxYGgFPMPJUSNR:matrix.org" not in put_url
+
+
+# ---------------------------------------------------------------------------
+# Regression for #5472: 'platform:current' resolves to the active session
+# ---------------------------------------------------------------------------
+
+
+class TestSendMessageCurrentSessionTarget:
+    """`discord:current` / `telegram:current` etc. should resolve to the active
+    gateway session's chat/thread instead of falling back to the home channel.
+
+    Regression coverage for https://github.com/NousResearch/hermes-agent/issues/5472
+    """
+
+    _SESSION_ENV_KEYS = (
+        "HERMES_SESSION_PLATFORM",
+        "HERMES_SESSION_CHAT_ID",
+        "HERMES_SESSION_THREAD_ID",
+    )
+
+    def setup_method(self, _method):
+        """Isolate each test from session context leaked by earlier tests."""
+        from gateway.session_context import set_session_vars
+        # Reset all session contextvars to empty so ``get_session_env`` falls
+        # through to ``os.environ`` (which the tests set via monkeypatch).
+        self._tokens = set_session_vars()
+
+    def _apply_session(self, monkeypatch, platform="discord", chat_id="999888777", thread_id=""):
+        """Set session env vars + contextvars for the duration of the test."""
+        from gateway.session_context import set_session_vars
+        monkeypatch.setenv("HERMES_SESSION_PLATFORM", platform)
+        monkeypatch.setenv("HERMES_SESSION_CHAT_ID", chat_id)
+        if thread_id:
+            monkeypatch.setenv("HERMES_SESSION_THREAD_ID", thread_id)
+        else:
+            monkeypatch.delenv("HERMES_SESSION_THREAD_ID", raising=False)
+        # Mirror into contextvars so gateway adapters reading the var get the
+        # same values as send_message's ``get_session_env`` fallback.
+        set_session_vars(
+            platform=platform,
+            chat_id=chat_id,
+            thread_id=thread_id or "",
+        )
+
+    def _discord_config(self):
+        discord_cfg = SimpleNamespace(enabled=True, token="***", extra={})
+        config = SimpleNamespace(
+            platforms={Platform.DISCORD: discord_cfg},
+            # Home channel intentionally different from session chat_id so
+            # the test proves we route to the session, not the home channel.
+            get_home_channel=lambda _platform: SimpleNamespace(chat_id="1111111"),
+        )
+        return config, discord_cfg
+
+    def test_current_alias_routes_to_session_chat_id(self, monkeypatch):
+        config, discord_cfg = self._discord_config()
+        self._apply_session(monkeypatch, chat_id="999888777")
+
+        with patch("gateway.config.load_gateway_config", return_value=config), \
+             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("model_tools._run_async", side_effect=_run_async_immediately), \
+             patch("tools.send_message_tool._send_to_platform", new=AsyncMock(return_value={"success": True})) as send_mock, \
+             patch("gateway.mirror.mirror_to_session", return_value=True):
+            result = json.loads(
+                send_message_tool(
+                    {
+                        "action": "send",
+                        "target": "discord:current",
+                        "message": "batch 1 of 3",
+                    }
+                )
+            )
+
+        assert result["success"] is True
+        assert "current discord session" in result.get("note", "")
+        assert "home channel" not in result.get("note", "")
+        send_mock.assert_awaited_once_with(
+            Platform.DISCORD,
+            discord_cfg,
+            "999888777",
+            "batch 1 of 3",
+            thread_id=None,
+            media_files=[],
+        )
+
+    def test_current_alias_preserves_thread_id(self, monkeypatch):
+        config, discord_cfg = self._discord_config()
+        self._apply_session(monkeypatch, chat_id="999888777", thread_id="555444333")
+
+        with patch("gateway.config.load_gateway_config", return_value=config), \
+             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("model_tools._run_async", side_effect=_run_async_immediately), \
+             patch("tools.send_message_tool._send_to_platform", new=AsyncMock(return_value={"success": True})) as send_mock, \
+             patch("gateway.mirror.mirror_to_session", return_value=True) as mirror_mock:
+            result = json.loads(
+                send_message_tool(
+                    {
+                        "action": "send",
+                        "target": "discord:current",
+                        "message": "hello thread",
+                    }
+                )
+            )
+
+        assert result["success"] is True
+        send_mock.assert_awaited_once_with(
+            Platform.DISCORD,
+            discord_cfg,
+            "999888777",
+            "hello thread",
+            thread_id="555444333",
+            media_files=[],
+        )
+        mirror_mock.assert_called_once_with(
+            "discord", "999888777", "hello thread",
+            source_label="discord", thread_id="555444333",
+        )
+
+    def test_session_and_double_underscore_aliases_are_equivalent(self, monkeypatch):
+        """'session' and '__session__' are accepted as synonyms for 'current'."""
+        config, discord_cfg = self._discord_config()
+
+        for alias in ("session", "__session__", "CURRENT", "Current"):
+            self._apply_session(monkeypatch, chat_id="222")
+            with patch("gateway.config.load_gateway_config", return_value=config), \
+                 patch("tools.interrupt.is_interrupted", return_value=False), \
+                 patch("model_tools._run_async", side_effect=_run_async_immediately), \
+                 patch("tools.send_message_tool._send_to_platform", new=AsyncMock(return_value={"success": True})) as send_mock, \
+                 patch("gateway.mirror.mirror_to_session", return_value=True):
+                result = json.loads(
+                    send_message_tool(
+                        {
+                            "action": "send",
+                            "target": f"discord:{alias}",
+                            "message": "hi",
+                        }
+                    )
+                )
+
+            assert result["success"] is True, f"alias {alias!r} failed"
+            assert send_mock.await_args.args[2] == "222"
+
+    def test_no_active_session_returns_error_without_sending(self, monkeypatch):
+        """Without HERMES_SESSION_CHAT_ID, the tool must error (not fall back home)."""
+        config, _discord_cfg = self._discord_config()
+        # Explicitly clear any inherited session context/env
+        for key in self._SESSION_ENV_KEYS:
+            monkeypatch.delenv(key, raising=False)
+        from gateway.session_context import set_session_vars
+        set_session_vars()  # contextvars = empty strings → no session available
+
+        with patch("gateway.config.load_gateway_config", return_value=config), \
+             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("model_tools._run_async", side_effect=_run_async_immediately), \
+             patch("tools.send_message_tool._send_to_platform", new=AsyncMock()) as send_mock, \
+             patch("gateway.mirror.mirror_to_session", return_value=True):
+            result = json.loads(
+                send_message_tool(
+                    {
+                        "action": "send",
+                        "target": "discord:current",
+                        "message": "hi",
+                    }
+                )
+            )
+
+        assert "error" in result
+        assert "active gateway session" in result["error"]
+        assert "HERMES_SESSION_CHAT_ID" in result["error"]
+        send_mock.assert_not_awaited()
+
+    def test_platform_mismatch_returns_clear_error(self, monkeypatch):
+        """discord:current from a Telegram session must NOT cross platforms."""
+        config, _discord_cfg = self._discord_config()
+        self._apply_session(monkeypatch, platform="telegram", chat_id="-1001234")
+
+        with patch("gateway.config.load_gateway_config", return_value=config), \
+             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("model_tools._run_async", side_effect=_run_async_immediately), \
+             patch("tools.send_message_tool._send_to_platform", new=AsyncMock()) as send_mock:
+            result = json.loads(
+                send_message_tool(
+                    {
+                        "action": "send",
+                        "target": "discord:current",
+                        "message": "hi",
+                    }
+                )
+            )
+
+        assert "error" in result
+        assert "does not match" in result["error"]
+        assert "telegram" in result["error"].lower()
+        send_mock.assert_not_awaited()
+
+    def test_current_alias_does_not_use_home_channel_fallback(self, monkeypatch):
+        """Sentinel resolution must skip the home-channel fallback branch entirely."""
+        home_calls = []
+
+        class _Config:
+            platforms = {Platform.DISCORD: SimpleNamespace(enabled=True, token="***", extra={})}
+
+            def get_home_channel(self, _platform):
+                home_calls.append(_platform)
+                return SimpleNamespace(chat_id="1111111")
+
+        self._apply_session(monkeypatch, chat_id="777")
+        with patch("gateway.config.load_gateway_config", return_value=_Config()), \
+             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("model_tools._run_async", side_effect=_run_async_immediately), \
+             patch("tools.send_message_tool._send_to_platform", new=AsyncMock(return_value={"success": True})), \
+             patch("gateway.mirror.mirror_to_session", return_value=True):
+            result = json.loads(
+                send_message_tool(
+                    {
+                        "action": "send",
+                        "target": "discord:current",
+                        "message": "hi",
+                    }
+                )
+            )
+
+        assert result["success"] is True
+        # get_home_channel must NOT have been called — the sentinel short-circuits it.
+        assert home_calls == []

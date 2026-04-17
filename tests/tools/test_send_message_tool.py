@@ -489,6 +489,7 @@ class TestSendToPlatformChunking:
             "***",
             "C123",
             "*hello* from <https://example.com|Hermes>",
+            thread_id=None,
         )
 
     def test_slack_bold_italic_formatted_before_send(self, monkeypatch):
@@ -1459,3 +1460,136 @@ class TestSendMessageCurrentSessionTarget:
         assert result["success"] is True
         # get_home_channel must NOT have been called — the sentinel short-circuits it.
         assert home_calls == []
+
+    def test_telegram_general_topic_thread_id_normalized_to_none(self, monkeypatch):
+        """Telegram forum General topic uses synthetic thread_id='1' which the
+        Bot API rejects. The sentinel resolver must strip it to None."""
+        telegram_cfg = SimpleNamespace(enabled=True, token="***", extra={})
+        config = SimpleNamespace(
+            platforms={Platform.TELEGRAM: telegram_cfg},
+            get_home_channel=lambda _platform: SimpleNamespace(chat_id="9999"),
+        )
+        from gateway.session_context import set_session_vars
+        set_session_vars(platform="telegram", chat_id="-1001234", thread_id="1")
+        monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+        monkeypatch.setenv("HERMES_SESSION_CHAT_ID", "-1001234")
+        monkeypatch.setenv("HERMES_SESSION_THREAD_ID", "1")
+
+        with patch("gateway.config.load_gateway_config", return_value=config), \
+             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("model_tools._run_async", side_effect=_run_async_immediately), \
+             patch("tools.send_message_tool._send_to_platform", new=AsyncMock(return_value={"success": True})) as send_mock, \
+             patch("gateway.mirror.mirror_to_session", return_value=True):
+            result = json.loads(
+                send_message_tool(
+                    {
+                        "action": "send",
+                        "target": "telegram:current",
+                        "message": "hi",
+                    }
+                )
+            )
+
+        assert result["success"] is True
+        # thread_id must be None (stripped), not "1"
+        send_mock.assert_awaited_once_with(
+            Platform.TELEGRAM,
+            telegram_cfg,
+            "-1001234",
+            "hi",
+            thread_id=None,
+            media_files=[],
+        )
+
+    def test_telegram_real_topic_thread_id_preserved(self, monkeypatch):
+        """Non-General Telegram forum topics (thread_id != '1') must be kept."""
+        telegram_cfg = SimpleNamespace(enabled=True, token="***", extra={})
+        config = SimpleNamespace(
+            platforms={Platform.TELEGRAM: telegram_cfg},
+            get_home_channel=lambda _platform: SimpleNamespace(chat_id="9999"),
+        )
+        self._apply_session(monkeypatch, platform="telegram", chat_id="-1001234", thread_id="17585")
+
+        with patch("gateway.config.load_gateway_config", return_value=config), \
+             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("model_tools._run_async", side_effect=_run_async_immediately), \
+             patch("tools.send_message_tool._send_to_platform", new=AsyncMock(return_value={"success": True})) as send_mock, \
+             patch("gateway.mirror.mirror_to_session", return_value=True):
+            result = json.loads(
+                send_message_tool(
+                    {
+                        "action": "send",
+                        "target": "telegram:current",
+                        "message": "hi",
+                    }
+                )
+            )
+
+        assert result["success"] is True
+        send_mock.assert_awaited_once_with(
+            Platform.TELEGRAM,
+            telegram_cfg,
+            "-1001234",
+            "hi",
+            thread_id="17585",
+            media_files=[],
+        )
+
+
+class TestSendSlackThreadId:
+    """_send_slack passes thread_ts when thread_id is provided."""
+
+    def test_slack_thread_ts_included_in_payload(self):
+        """thread_id should be forwarded as thread_ts in chat.postMessage."""
+        import aiohttp
+
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.json = AsyncMock(return_value={"ok": True, "ts": "1234.5678"})
+        mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
+        mock_resp.__aexit__ = AsyncMock(return_value=None)
+
+        mock_session = MagicMock()
+        mock_session.post = MagicMock(return_value=mock_resp)
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock(return_value=None)
+
+        from tools.send_message_tool import _send_slack
+
+        with patch("aiohttp.ClientSession", return_value=mock_session):
+            result = asyncio.run(
+                _send_slack("xoxb-test", "C123", "hello", thread_id="1712345678.1234")
+            )
+
+        assert result["success"] is True
+        # Verify thread_ts was in the JSON payload
+        call_kwargs = mock_session.post.call_args
+        payload = call_kwargs.kwargs.get("json") or call_kwargs[1].get("json")
+        assert payload["thread_ts"] == "1712345678.1234"
+
+    def test_slack_no_thread_ts_when_thread_id_is_none(self):
+        """Without thread_id, thread_ts must NOT appear in the payload."""
+        import aiohttp
+
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.json = AsyncMock(return_value={"ok": True, "ts": "1234.5678"})
+        mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
+        mock_resp.__aexit__ = AsyncMock(return_value=None)
+
+        mock_session = MagicMock()
+        mock_session.post = MagicMock(return_value=mock_resp)
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock(return_value=None)
+
+        from tools.send_message_tool import _send_slack
+
+        with patch("aiohttp.ClientSession", return_value=mock_session):
+            result = asyncio.run(
+                _send_slack("xoxb-test", "C123", "hello")
+            )
+
+        assert result["success"] is True
+        call_kwargs = mock_session.post.call_args
+        payload = call_kwargs.kwargs.get("json") or call_kwargs[1].get("json")
+        assert "thread_ts" not in payload

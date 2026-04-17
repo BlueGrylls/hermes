@@ -476,6 +476,50 @@ class TestGetTextAuxiliaryClient:
         assert isinstance(client, CodexAuxiliaryClient)
         assert model == "gpt-5.2-codex"
 
+
+class TestResolveAutoCustomProvider:
+    """Regression test for #10314: _resolve_auto must read config.yaml
+    base_url/api_key when the live main_runtime dict doesn't carry them, so
+    that auto-routing for a custom provider doesn't silently fall through to
+    the OpenRouter aggregator chain."""
+
+    def test_resolve_auto_custom_provider_reads_base_url_from_config(self, monkeypatch, tmp_path):
+        hermes_home = tmp_path / "hermes"
+        hermes_home.mkdir(parents=True, exist_ok=True)
+        (hermes_home / "config.yaml").write_text(
+            """model:
+  default: qwen3.6-plus
+  provider: custom
+  base_url: https://dashscope-intl.aliyuncs.com/compatible-mode/v1
+  api_key: sk-dashscope-key
+"""
+        )
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        calls = []
+
+        def _fake_resolve(provider, model=None, *args, **kwargs):
+            calls.append((provider, model, kwargs))
+            return MagicMock(), model or "resolved-model"
+
+        with patch("agent.auxiliary_client.resolve_provider_client", side_effect=_fake_resolve):
+            client, model = _resolve_auto(
+                main_runtime={
+                    "provider": "custom",
+                    "model": "qwen3.6-plus",
+                    "base_url": "",
+                    "api_key": "",
+                }
+            )
+
+        assert client is not None
+        assert model == "qwen3.6-plus"
+        assert calls[0][0] == "custom"
+        assert calls[0][1] == "qwen3.6-plus"
+        assert calls[0][2]["explicit_base_url"] == "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+        assert calls[0][2]["explicit_api_key"] == "sk-dashscope-key"
+
+
 # ── Payment / credit exhaustion fallback ─────────────────────────────────
 
 

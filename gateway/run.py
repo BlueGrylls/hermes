@@ -2349,6 +2349,15 @@ class GatewayRunner:
 
             self._finalize_shutdown_agents(active_agents)
 
+            # Stop services before platforms (services may be mid-delivery)
+            for svc_name, svc in list(self.services.items()):
+                try:
+                    await svc.stop()
+                    logger.info("Service %s stopped", svc_name)
+                except Exception as e:
+                    logger.error("Service %s stop error: %s", svc_name, e)
+            self.services.clear()
+
             for platform, adapter in list(self.adapters.items()):
                 try:
                     await adapter.cancel_background_tasks()
@@ -2392,42 +2401,6 @@ class GatewayRunner:
             except Exception:
                 pass
 
-        # Stop services first (before platforms, since services may be mid-delivery)
-        for svc_name, svc in list(self.services.items()):
-            try:
-                await svc.stop()
-                logger.info("Service %s stopped", svc_name)
-            except Exception as e:
-                logger.error("Service %s stop error: %s", svc_name, e)
-        self.services.clear()
-
-        for platform, adapter in list(self.adapters.items()):
-            try:
-                await adapter.cancel_background_tasks()
-            except Exception as e:
-                logger.debug("✗ %s background-task cancel error: %s", platform.value, e)
-            try:
-                await adapter.disconnect()
-                logger.info("✓ %s disconnected", platform.value)
-            except Exception as e:
-                logger.error("✗ %s disconnect error: %s", platform.value, e)
-
-            from gateway.status import remove_pid_file
-            remove_pid_file()
-
-            # Write a clean-shutdown marker so the next startup knows this
-            # wasn't a crash.  suspend_recently_active() only needs to run
-            # after unexpected exits.  However, if the drain timed out and
-            # agents were force-interrupted, their sessions may be in an
-            # incomplete state (trailing tool response, no final assistant
-            # message).  Skip the marker in that case so the next startup
-            # suspends those sessions — giving users a clean slate instead
-            # of resuming a half-finished tool loop.
-            if not timed_out:
-                try:
-                    (_hermes_home / ".clean_shutdown").touch()
-                except Exception:
-                    pass
             else:
                 logger.info(
                     "Skipping .clean_shutdown marker — drain timed out with "

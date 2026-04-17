@@ -309,7 +309,7 @@ class TestSkillViewPluginGuards:
 
         assert result["success"] is True
         assert "Ignore previous instructions" in result["content"]
-        assert any("injection" in r.message.lower() for r in caplog.records)
+        assert any("injection" in r.getMessage().lower() for r in caplog.records)
 
 
 class TestBundleContextBanner:

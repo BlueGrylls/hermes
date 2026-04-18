@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.config import get_hermes_home
+from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -1069,8 +1070,11 @@ class ProcessRegistry:
             alive = self._is_host_pid_alive(pid)
 
             if alive:
+                session_id = entry.get("session_id")
+                if not session_id:
+                    continue
                 session = ProcessSession(
-                    id=entry["session_id"],
+                    id=session_id,
                     command=entry.get("command", "unknown"),
                     task_id=entry.get("task_id", ""),
                     session_key=entry.get("session_key", ""),
@@ -1119,7 +1123,6 @@ process_registry = ProcessRegistry()
 # ---------------------------------------------------------------------------
 # Registry -- the "process" tool schema + handler
 # ---------------------------------------------------------------------------
-from tools.registry import registry, tool_error
 
 PROCESS_SCHEMA = {
     "name": "process",

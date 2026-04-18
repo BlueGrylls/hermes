@@ -45,6 +45,7 @@ import uuid
 
 _IS_WINDOWS = platform.system() == "Windows"
 from typing import Any, Dict, List, Optional
+from tools.registry import registry, tool_error
 
 # Availability gate: UDS requires a POSIX OS
 logger = logging.getLogger(__name__)
@@ -538,11 +539,15 @@ def _ship_file_to_remote(env, remote_path: str, content: str) -> None:
     """
     encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
     quoted_remote_path = shlex.quote(remote_path)
-    env.execute(
-        f"echo '{encoded}' | base64 -d > {quoted_remote_path}",
-        cwd="/",
-        timeout=30,
-    )
+    try:
+        env.execute(
+            f"echo '{encoded}' | base64 -d > {quoted_remote_path}",
+            cwd="/",
+            timeout=30,
+        )
+    except Exception as exc:
+        logger.error("Failed to ship file to remote: %s", exc, exc_info=True)
+        raise
 
 
 def _env_temp_dir(env: Any) -> str:
@@ -741,17 +746,27 @@ def _execute_remote(
 
     try:
         # Verify Python is available on the remote
-        py_check = env.execute(
-            "command -v python3 >/dev/null 2>&1 && echo OK",
-            cwd="/", timeout=15,
-        )
-        if "OK" not in py_check.get("output", ""):
+        try:
+            py_check = env.execute(
+                "command -v python3 >/dev/null 2>&1 && echo OK",
+                cwd="/", timeout=15,
+            )
+            if "OK" not in py_check.get("output", ""):
+                return json.dumps({
+                    "status": "error",
+                    "error": (
+                        f"Python 3 is not available in the {env_type} terminal "
+                        "environment. Install Python to use execute_code with "
+                        "remote backends."
+                    ),
+                    "tool_calls_made": 0,
+                    "duration_seconds": 0,
+                })
+        except Exception as exc:
             return json.dumps({
                 "status": "error",
                 "error": (
-                    f"Python 3 is not available in the {env_type} terminal "
-                    "environment. Install Python to use execute_code with "
-                    "remote backends."
+                    f"Failed to check Python availability in {env_type} terminal: {str(exc)}"
                 ),
                 "tool_calls_made": 0,
                 "duration_seconds": 0,
@@ -999,8 +1014,7 @@ def execute_code(
         # (terminal.env_passthrough) are passed through.
         _SAFE_ENV_PREFIXES = ("PATH", "HOME", "USER", "LANG", "LC_", "TERM",
                               "TMPDIR", "TMP", "TEMP", "SHELL", "LOGNAME",
-                              "XDG_", "PYTHONPATH", "VIRTUAL_ENV", "CONDA",
-                              "HERMES_")
+                              "XDG_", "PYTHONPATH", "VIRTUAL_ENV", "CONDA")
         _SECRET_SUBSTRINGS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL",
                               "PASSWD", "AUTH")
         try:
@@ -1016,8 +1030,8 @@ def execute_code(
             # Block vars with secret-like names.
             if any(s in k.upper() for s in _SECRET_SUBSTRINGS):
                 continue
-            # Allow vars with known safe prefixes.
-            if any(k.startswith(p) for p in _SAFE_ENV_PREFIXES):
+            # Allow vars with known safe prefixes, but not HERMES_TIMEZONE
+            if any(k.startswith(p) for p in _SAFE_ENV_PREFIXES) and k != "HERMES_TIMEZONE":
                 child_env[k] = v
         child_env["HERMES_RPC_SOCKET"] = sock_path
         child_env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -1400,7 +1414,6 @@ EXECUTE_CODE_SCHEMA = build_execute_code_schema()
 
 
 # --- Registry ---
-from tools.registry import registry, tool_error
 
 registry.register(
     name="execute_code",

@@ -67,6 +67,7 @@ from typing import Dict, Any, Optional, List
 from pathlib import Path
 from agent.auxiliary_client import call_llm
 from hermes_constants import get_hermes_home
+from tools.registry import registry, tool_error
 
 try:
     from tools.website_policy import check_website_access
@@ -1866,6 +1867,11 @@ def _camofox_eval(expression: str, task_id: Optional[str] = None) -> str:
         resp = _post(f"/tabs/{tab_id}/evaluate", body={"expression": expression, "userId": tab_info["user_id"]})
 
         # Camofox returns the result in a JSON envelope
+        if resp is None:
+            return json.dumps({
+                "success": False,
+                "error": "Failed to evaluate JavaScript: No response from Camofox"
+            })
         raw_result = resp.get("result") if isinstance(resp, dict) else resp
         parsed = raw_result
         if isinstance(raw_result, str):
@@ -2414,7 +2420,6 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
-from tools.registry import registry, tool_error
 
 _BROWSER_SCHEMA_MAP = {s["name"]: s for s in BROWSER_TOOL_SCHEMAS}
 

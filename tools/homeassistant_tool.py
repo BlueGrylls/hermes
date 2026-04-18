@@ -16,6 +16,7 @@ import logging
 import os
 import re
 from typing import Any, Dict, Optional
+from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -298,7 +299,7 @@ async def _async_list_services(domain: Optional[str] = None) -> Dict[str, Any]:
 
     hass_url, hass_token = _get_config()
     url = f"{hass_url}/api/services"
-    headers = {"Authorization": f"Bearer {hass_token}", "Content-Type": "application/json"}
+    headers = _get_headers(hass_token)
     async with aiohttp.ClientSession() as session:
         async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
             resp.raise_for_status()
@@ -473,8 +474,6 @@ HA_CALL_SERVICE_SCHEMA = {
 # ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
-
-from tools.registry import registry, tool_error
 
 registry.register(
     name="ha_list_entities",

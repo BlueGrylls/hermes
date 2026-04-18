@@ -62,6 +62,7 @@ from tools.managed_tool_gateway import (
 from tools.tool_backend_helpers import managed_nous_tools_enabled, prefers_gateway
 from tools.url_safety import is_safe_url
 from tools.website_policy import check_website_access
+from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -1462,13 +1463,10 @@ async def web_extract_tool(
 
         if trimmed_response.get("results") == []:
             result_json = tool_error("Content was inaccessible or not found")
-
-            cleaned_result = clean_base64_images(result_json)
-        
         else:
             result_json = json.dumps(trimmed_response, indent=2, ensure_ascii=False)
-            
-            cleaned_result = clean_base64_images(result_json)
+        
+        cleaned_result = clean_base64_images(result_json)
         
         debug_call_data["final_response_size"] = len(cleaned_result)
         debug_call_data["processing_applied"].append("base64_image_removal")
@@ -2043,7 +2041,6 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
-from tools.registry import registry, tool_error
 
 WEB_SEARCH_SCHEMA = {
     "name": "web_search",

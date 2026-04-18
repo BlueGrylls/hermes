@@ -65,7 +65,7 @@ WRITE_DENIED_PATHS = {
 }
 
 WRITE_DENIED_PREFIXES = [
-    os.path.realpath(p) + os.sep for p in [
+    os.path.join(os.path.realpath(p), '') for p in [
         os.path.join(_HOME, ".ssh"),
         os.path.join(_HOME, ".aws"),
         os.path.join(_HOME, ".gnupg"),
@@ -239,6 +239,7 @@ class ExecuteResult:
     """Result from executing a shell command."""
     stdout: str = ""
     exit_code: int = 0
+    stderr: str = ""
 
 
 # =============================================================================
@@ -391,7 +392,8 @@ class ShellFileOperations(FileOperations):
         result = self.env.execute(command, cwd=effective_cwd, **kwargs)
         return ExecuteResult(
             stdout=result.get("output", ""),
-            exit_code=result.get("returncode", 0)
+            exit_code=result.get("returncode", 0),
+            stderr=result.get("stderr", "")
         )
     
     def _has_command(self, cmd: str) -> bool:
@@ -454,7 +456,7 @@ class ShellFileOperations(FileOperations):
                 if path == '~':
                     return home
                 elif path.startswith('~/'):
-                    return home + path[1:]  # Replace ~ with home
+                    return os.path.join(home, path[2:])  # Replace ~ with home and use proper path joining
                 # ~username format - extract and validate username before
                 # letting shell expand it (prevent shell injection via
                 # paths like "~; rm -rf /").
@@ -468,7 +470,9 @@ class ShellFileOperations(FileOperations):
                     if expand_result.exit_code == 0 and expand_result.stdout.strip():
                         user_home = expand_result.stdout.strip()
                         suffix = path[1 + len(username):]  # e.g. "/rest/of/path"
-                        return user_home + suffix
+                        if suffix.startswith('/'):
+                            suffix = suffix[1:]
+                        return os.path.join(user_home, suffix)  # Use proper path joining
         
         return path
     
@@ -1080,7 +1084,7 @@ class ShellFileOperations(FileOperations):
         
         # rg exit codes: 0=matches found, 1=no matches, 2=error
         if result.exit_code == 2 and not result.stdout.strip():
-            error_msg = result.stderr.strip() if hasattr(result, 'stderr') and result.stderr else "Search error"
+            error_msg = result.stderr.strip() if result.stderr else "Search error"
             return SearchResult(error=f"Search failed: {error_msg}", total_count=0)
         
         # Parse results based on output mode
@@ -1181,7 +1185,7 @@ class ShellFileOperations(FileOperations):
         
         # grep exit codes: 0=matches found, 1=no matches, 2=error
         if result.exit_code == 2 and not result.stdout.strip():
-            error_msg = result.stderr.strip() if hasattr(result, 'stderr') and result.stderr else "Search error"
+            error_msg = result.stderr.strip() if result.stderr else "Search error"
             return SearchResult(error=f"Search failed: {error_msg}", total_count=0)
         
         if output_mode == "files_only":

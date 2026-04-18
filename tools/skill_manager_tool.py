@@ -41,6 +41,7 @@ import tempfile
 from pathlib import Path
 from hermes_constants import get_hermes_home, display_hermes_home
 from typing import Dict, Any, Optional, Tuple
+from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -514,7 +515,7 @@ def _write_file(name: str, file_path: str, file_content: str) -> Dict[str, Any]:
     if err:
         return {"success": False, "error": err}
 
-    if not file_content and file_content != "":
+    if file_content is None:
         return {"success": False, "error": "file_content is required."}
 
     # Check size limits
@@ -769,7 +770,6 @@ SKILL_MANAGE_SCHEMA = {
 
 
 # --- Registry ---
-from tools.registry import registry, tool_error
 
 registry.register(
     name="skill_manage",
